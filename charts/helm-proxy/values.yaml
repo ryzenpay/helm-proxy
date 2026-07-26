@@ -1,8 +1,8 @@
 replicaCount: 1
 
 image:
-  repository: ghcr.io/ryzenpay/helm-proxy
-  tag: ""            # empty -> "latest" (see templates/deployment.yaml)
+  repository: git.ryzen.me/ryzen/helm-proxy
+  tag: latest
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
