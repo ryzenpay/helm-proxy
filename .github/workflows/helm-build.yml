@@ -29,6 +29,26 @@ jobs:
         with:
           version: v3.15.3
 
-      - name: Publish to GHCR (OCI)
+      - name: Lint chart
+        run: helm lint charts/helm-proxy
+
+      - name: Render chart
+        # Catches template syntax errors that `helm lint` alone can let through.
+        run: helm template helm-proxy charts/helm-proxy >/dev/null
+
+      - name: Package chart
+        id: package
+        # `helm push` takes a packaged .tgz, not a directory. Passing the directory
+        # made this job fail every run, which is why no chart was ever published.
         run: |
-          helm push charts/helm-proxy oci://ghcr.io/${{ github.repository_owner }}/helm-proxy-chart
+          helm package charts/helm-proxy --destination dist
+          echo "path=$(ls dist/helm-proxy-*.tgz)" >>"$GITHUB_OUTPUT"
+
+      - name: Publish to GHCR (OCI)
+        # Pushed under /charts so the chart gets its own OCI repo. `helm push` appends
+        # the chart name, so the result is ghcr.io/<owner>/charts/helm-proxy:<version>.
+        # Pushing to oci://ghcr.io/<owner> directly would land the chart in
+        # ghcr.io/<owner>/helm-proxy, which docker-build.yml already uses for the image.
+        run: |
+          helm push "${{ steps.package.outputs.path }}" \
+            oci://ghcr.io/${{ github.repository_owner }}/charts

@@ -2,8 +2,10 @@ apiVersion: v2
 name: helm-proxy
 description: Serve Helm repositories (index.yaml + .tgz) backed by git repositories.
 type: application
-version: 0.1.1
-appVersion: "0.1.0"
+# 0.1.1 is burned: a broken artifact (invalid Go template in deployment.yaml) was
+# published under that version, so it can never be republished. Do not reuse it.
+version: 0.1.2
+appVersion: "0.1.1"
 keywords:
   - helm
   - git

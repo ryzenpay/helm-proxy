@@ -30,7 +30,10 @@ Helm / HelmChart controller
   live in the request path: `/git/<host>/<org>/<repo>[@ref]/...`. `@ref` defaults to
   `DEFAULT_REF` (`main`).
 - **Auto-detects layout** — packages `Chart.yaml` source directories *and* indexes any
-  committed `*.tgz`. Subcharts under a `charts/` directory are not published.
+  committed `*.tgz`. A chart nested *inside another chart* (an ancestor directory also
+  has a `Chart.yaml`) is skipped, so vendored subcharts are not republished as top-level
+  charts. The rule is ancestry, not directory name — the conventional
+  `charts/<name>/Chart.yaml` at a repo root **is** published.
 - **Versioning** — chart versions come from each chart's `Chart.yaml` on the requested
   ref.
 - **Auth (pass-through *or* configured)** — client basic-auth (e.g. from a HelmChart
@@ -46,8 +49,8 @@ Helm / HelmChart controller
 |--------|------|---------|
 | GET | `/health` | Liveness/readiness (suppressed from access logs) |
 | GET | `/` | Usage hint |
-| GET | `/git/{host}/{org}/{repo}@{ref}/index.yaml` | Repository index |
-| GET | `/git/{host}/{org}/{repo}@{ref}/{chart}-{version}.tgz` | Packaged chart |
+| GET, HEAD | `/git/{host}/{org}/{repo}@{ref}/index.yaml` | Repository index |
+| GET, HEAD | `/git/{host}/{org}/{repo}@{ref}/{chart}-{version}.tgz` | Packaged chart |
 | POST | `/refresh?repo={host}/{org}/{repo}@{ref}` | Invalidate cache |
 
 ## Configuration
@@ -101,10 +104,11 @@ docker pull ghcr.io/ryzenpay/helm-proxy:latest
 
 ### Published chart
 
-The Helm chart is published to GHCR as an OCI artifact on each release:
+The Helm chart is published to GHCR as an OCI artifact on each release, under a
+`charts/` path so it does not collide with the container image repo:
 
 ```bash
-helm pull oci://ghcr.io/ryzenpay/helm-proxy-chart --version 0.1.1
+helm pull oci://ghcr.io/ryzenpay/charts/helm-proxy --version 0.1.2
 ```
 
 ## Kubernetes (Helm chart)

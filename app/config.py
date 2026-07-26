@@ -2,6 +2,18 @@
 
 Each field declares its literal env var name via ``validation_alias`` so the name is
 greppable (e.g. search ``DEFAULT_REF``).
+
+.. warning::
+
+   The env var names are **unprefixed** and must stay that way. Do not "tidy" this up by
+   adding ``env_prefix="HELM_PROXY_"`` to :data:`model_config`: when the chart's Service
+   is named ``helm-proxy``, Kubernetes injects the service-link variable
+   ``HELM_PROXY_PORT=tcp://10.43.x.y:80`` into every pod in the namespace. With the
+   prefix in place that value is read as :attr:`Settings.port` and startup dies on int
+   parsing. Any chart or compose file that sets these must emit the bare names —
+   ``ALLOWED_HOSTS``, not ``HELM_PROXY_ALLOWED_HOSTS``. A prefixed ConfigMap silently
+   applies *no* configuration, which leaves ``allowed_hosts`` empty and makes every
+   request 403.
 """
 
 from __future__ import annotations

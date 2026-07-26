@@ -10,6 +10,7 @@ from starlette.requests import Request
 from app.auth import host_allowed, resolve_credentials
 from app.config import Settings
 from app.git_backend import parse_repo_spec
+from app.main import describe_allowlist
 
 
 def _request(headers: dict[str, str] | None = None) -> Request:
@@ -39,6 +40,26 @@ def test_host_org_prefix_match():
     s = Settings(allowed_hosts=["github.com/myorg"])
     assert host_allowed("github.com", "myorg/charts", s) is True
     assert host_allowed("github.com", "otherorg/charts", s) is False
+
+
+# --- describe_allowlist -----------------------------------------------------
+# The startup log used to print "ALLOW-ALL" for an empty allowlist, i.e. the exact
+# opposite of what an empty allowlist does. Pin the wording so it can't regress.
+
+def test_describe_empty_allowlist_says_deny():
+    described = describe_allowlist([])
+    assert "DENY-ALL" in described
+    assert "ALLOW-ALL" not in described
+
+
+def test_describe_wildcard_says_allow():
+    assert "ALLOW-ALL" in describe_allowlist(["*"])
+
+
+def test_describe_lists_configured_hosts():
+    described = describe_allowlist(["github.com", "gitlab.com"])
+    assert "github.com" in described and "gitlab.com" in described
+    assert "ALLOW-ALL" not in described and "DENY-ALL" not in described
 
 
 # --- resolve_credentials ----------------------------------------------------

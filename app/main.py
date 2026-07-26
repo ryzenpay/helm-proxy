@@ -2,11 +2,14 @@
 
 Route summary::
 
-    GET  /                               -> usage info
-    GET  /health                         -> liveness (access-log suppressed)
-    GET  /git/{repo_spec:path}/index.yaml
-    GET  /git/{repo_spec:path}/{filename}   (serves *.tgz)
-    POST /refresh?repo=<repo_spec>       -> invalidate cache for a repo
+    GET       /                               -> usage info
+    GET       /health                         -> liveness (access-log suppressed)
+    GET/HEAD  /git/{repo_spec:path}/index.yaml
+    GET/HEAD  /git/{repo_spec:path}/{filename}   (serves *.tgz)
+    POST      /refresh?repo=<repo_spec>       -> invalidate cache for a repo
+
+The two ``/git`` routes answer ``HEAD`` as well as ``GET`` because helm probes a chart
+URL with ``HEAD`` before downloading it; a GET-only route answers that probe with 405.
 """
 
 from __future__ import annotations
@@ -28,6 +31,19 @@ from .packager import PackagingError
 logger = logging.getLogger("helm_proxy")
 
 
+def describe_allowlist(allowed_hosts: list[str]) -> str:
+    """Describe the allowlist state for the startup log.
+
+    An **empty** allowlist denies every host (see :func:`app.auth.host_allowed`), so it
+    must never be reported as allow-all. Only an explicit ``*`` entry opens the proxy up.
+    """
+    if "*" in allowed_hosts:
+        return f"ALLOW-ALL (via '*' in {allowed_hosts})"
+    if not allowed_hosts:
+        return "DENY-ALL (ALLOWED_HOSTS is empty)"
+    return str(allowed_hosts)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialise the shared repo cache on startup."""
@@ -45,8 +61,13 @@ async def lifespan(app: FastAPI):
         __version__,
         cache_dir,
         settings.cache_ttl,
-        settings.allowed_hosts or "ALLOW-ALL",
+        describe_allowlist(settings.allowed_hosts),
     )
+    if not settings.allowed_hosts:
+        logger.warning(
+            "ALLOWED_HOSTS is empty: every /git request will be rejected with 403. "
+            "Set ALLOWED_HOSTS to the git hosts you want proxied, or '*' to allow any."
+        )
     yield
 
 
@@ -90,7 +111,7 @@ async def index() -> PlainTextResponse:
     )
 
 
-@app.get("/git/{repo_spec:path}/index.yaml")
+@app.api_route("/git/{repo_spec:path}/index.yaml", methods=["GET", "HEAD"])
 async def get_index(
     request: Request,
     repo_spec: str,
@@ -118,7 +139,7 @@ async def get_index(
     )
 
 
-@app.get("/git/{repo_spec:path}/{filename}")
+@app.api_route("/git/{repo_spec:path}/{filename}", methods=["GET", "HEAD"])
 async def get_chart(
     request: Request,
     repo_spec: str,

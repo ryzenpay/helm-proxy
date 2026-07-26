@@ -27,7 +27,9 @@ Credentials = tuple[str, str]
 
 def host_allowed(host: str, path: str, settings: Settings) -> bool:
     """Return True if host/path may be proxied (entries are host or host/org prefixes).
-    Empty allowlist or a "*" entry allows everything but logs a one-time warning.
+
+    A ``"*"`` entry allows everything. An **empty** allowlist matches nothing and so
+    denies everything — it is fail-closed, not fail-open.
     """
     if "*" in settings.allowed_hosts:
         return True

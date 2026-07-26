@@ -60,6 +60,26 @@ def test_download_tgz(client):
     assert r.content == b"tgz-bytes"
 
 
+def test_head_tgz(client):
+    # helm probes a chart URL with HEAD before downloading it; a GET-only route
+    # answers that probe with 405.
+    r = client.head("/git/github.com/org/charts@main/web-1.0.0.tgz")
+    assert r.status_code == 200
+    assert r.content == b""
+    assert r.headers["content-length"] == str(len(b"tgz-bytes"))
+
+
+def test_head_index_yaml(client):
+    r = client.head("/git/github.com/org/charts@main/index.yaml")
+    assert r.status_code == 200
+    assert r.content == b""
+
+
+def test_head_disallowed_host_is_403(client):
+    r = client.head("/git/bitbucket.org/org/charts@main/index.yaml")
+    assert r.status_code == 403
+
+
 def test_missing_tgz_is_404(client):
     r = client.get("/git/github.com/org/charts@main/nope-9.9.9.tgz")
     assert r.status_code == 404

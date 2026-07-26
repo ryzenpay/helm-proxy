@@ -3,8 +3,11 @@
 Auto-detects two layouts:
 
 * **Source charts** — directories containing a ``Chart.yaml`` (packaged with
-  ``helm package``). Subcharts nested under a ``charts/`` directory are skipped so they
-  are not published as top-level charts.
+  ``helm package``). A chart nested *inside another chart* — i.e. some ancestor
+  directory also has a ``Chart.yaml`` — is skipped, so subcharts are not republished as
+  top-level charts. The rule is about ancestry, not about the directory name: a
+  conventional ``charts/<name>/Chart.yaml`` at the repo root **is** published, because
+  the repo root has no ``Chart.yaml`` of its own.
 * **Packaged charts** — ``*.tgz`` files already committed to the repo.
 
 Everything is collected into one output directory and indexed with
