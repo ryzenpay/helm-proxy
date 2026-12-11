@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .auth import Credentials
+from .auth import Credentials, credentials_fingerprint
 from .git_backend import RepoSpec, ensure_repo
 from .packager import build_repository
 
@@ -68,11 +68,20 @@ class RepoCache:
             and (time.monotonic() - entry.built_at) < self._ttl
         )
 
+    @staticmethod
+    def _scoped_key(spec: RepoSpec, creds: Credentials | None) -> str:
+        """Scope cache entries by both (repo, ref) and credentials fingerprint.
+
+        Prevents an unauthenticated (or differently authenticated) caller from receiving
+        cached artifacts cloned with another caller's private credentials.
+        """
+        return f"{spec.cache_key}-{credentials_fingerprint(creds)}"
+
     async def get(
         self, spec: RepoSpec, creds: Credentials | None, base_url: str
     ) -> RepoArtifacts:
         """Return packaged artifacts for ``spec``, cloning/packaging if needed."""
-        key = spec.cache_key
+        key = self._scoped_key(spec, creds)
         entry = self._entries.get(key)
         if entry and self._is_fresh(entry, base_url):
             return entry.artifacts
@@ -94,6 +103,7 @@ class RepoCache:
             self._cache_dir,
             depth=self._clone_depth,
             timeout=self._timeout,
+            storage_key=key,
         )
         package_dir = self._cache_dir / "packages" / key
         index_bytes = await build_repository(
@@ -106,5 +116,9 @@ class RepoCache:
         return artifacts
 
     def invalidate(self, spec: RepoSpec) -> bool:
-        """Drop the cached entry for ``spec``. Returns True if one existed."""
-        return self._entries.pop(spec.cache_key, None) is not None
+        """Drop all cached entries for ``spec`` (across all auth scopes)."""
+        prefix = f"{spec.cache_key}-"
+        matching = [k for k in self._entries if k == spec.cache_key or k.startswith(prefix)]
+        for k in matching:
+            self._entries.pop(k, None)
+        return bool(matching)

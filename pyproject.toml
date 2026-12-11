@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "helm-proxy"
-version = "0.1.1"
+version = "0.2.0"
 description = "Serve Helm repositories (index.yaml + .tgz) backed by git repositories."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -27,6 +27,9 @@ helm-proxy = "app.__main__:main"
 
 [tool.setuptools]
 packages = ["app"]
+
+[tool.setuptools.package-data]
+app = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

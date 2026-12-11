@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import logging
 
 from starlette.requests import Request
@@ -25,6 +26,22 @@ logger = logging.getLogger("helm_proxy.auth")
 
 Credentials = tuple[str, str]
 
+
+def _normalize_host_prefix(entry: str) -> str:
+    """Lowercase the host component of a ``host`` or ``host/org`` prefix."""
+    cleaned = entry.strip("/")
+    host, sep, rest = cleaned.partition("/")
+    return f"{host.lower()}/{rest}" if sep else host.lower()
+
+
+def credentials_fingerprint(creds: Credentials | None) -> str:
+    """Return a short, non-reversible fingerprint scoping cache entries by auth."""
+    if not creds:
+        return "anon"
+    raw = f"{creds[0]}\x00{creds[1]}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
 def host_allowed(host: str, path: str, settings: Settings) -> bool:
     """Return True if host/path may be proxied (entries are host or host/org prefixes).
 
@@ -34,10 +51,12 @@ def host_allowed(host: str, path: str, settings: Settings) -> bool:
     if "*" in settings.allowed_hosts:
         return True
 
-    candidate = f"{host}/{path}".strip("/")
+    candidate = f"{host.lower()}/{path}".strip("/")
     for entry in settings.allowed_hosts:
-        entry = entry.strip("/")
-        if candidate == entry or candidate.startswith(entry + "/"):
+        normalized = _normalize_host_prefix(entry)
+        if not normalized:
+            continue
+        if candidate == normalized or candidate.startswith(normalized + "/"):
             return True
     return False
 
@@ -59,10 +78,12 @@ def _decode_basic_auth(header: str) -> Credentials | None:
 
 def _match_configured(host: str, path: str, settings: Settings) -> Credentials | None:
     """Find the longest ``host[/org]`` credential prefix that matches the request."""
-    candidate = f"{host}/{path}".strip("/")
+    candidate = f"{host.lower()}/{path}".strip("/")
     best: tuple[int, Credentials] | None = None
     for prefix, creds in settings.git_credentials.items():
-        prefix_key = prefix.strip("/")
+        prefix_key = _normalize_host_prefix(prefix)
+        if not prefix_key:
+            continue
         if candidate == prefix_key or candidate.startswith(prefix_key + "/"):
             username = creds.get("username", "")
             # A {"token": ...} is accepted as password, or as username when no user set.

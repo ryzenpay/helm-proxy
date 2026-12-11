@@ -117,10 +117,39 @@ def test_parse_strips_git_suffix():
     assert spec.path == "org/charts"
 
 
-@pytest.mark.parametrize("bad", ["", "single", "github.com/../etc", "http://x/y/z"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "single",
+        "github.com/../etc",
+        "http://x/y/z",
+        "github.com/org/repo@--upload-pack=evil",
+        "github.com/org/repo@-badref",
+        "user@github.com/org/repo@main",
+        "github.com/org/repo?foo=bar",
+        "github.com/-badseg/repo@main",
+        "github.com/org/repo@a..b",
+        "github.com/org/repo@ref.lock",
+    ],
+)
 def test_parse_rejects_bad(bad):
     with pytest.raises(ValueError):
         parse_repo_spec(bad, "main")
+
+
+def test_parse_normalizes_host_case():
+    spec = parse_repo_spec("GitHub.COM/MyOrg/Charts@v1.0.0", "main")
+    assert spec.host == "github.com"
+    assert spec.path == "MyOrg/Charts"
+    assert spec.ref == "v1.0.0"
+
+
+def test_host_allowed_case_insensitive():
+    s = Settings(allowed_hosts=["GitHub.com/myorg"])
+    assert host_allowed("github.com", "myorg/charts", s) is True
+    assert host_allowed("GITHUB.COM", "myorg/charts", s) is True
+    assert host_allowed("github.com", "other/charts", s) is False
 
 
 def test_cache_key_stable_and_ref_sensitive():
@@ -129,3 +158,19 @@ def test_cache_key_stable_and_ref_sensitive():
     c = parse_repo_spec("github.com/org/charts@dev", "main")
     assert a.cache_key == b.cache_key
     assert a.cache_key != c.cache_key
+
+
+def test_git_auth_uses_env_and_scrubs_secrets():
+    from app.git_backend import _auth_env, _scrub
+
+    creds = ("alice", "super-secret-token")
+    env = _auth_env(creds)
+    assert env["GIT_CONFIG_COUNT"] == "1"
+    assert env["GIT_CONFIG_KEY_0"] == "http.extraHeader"
+    assert env["GIT_CONFIG_VALUE_0"].startswith("Authorization: Basic ")
+    b64 = env["GIT_CONFIG_VALUE_0"].split(" ", 2)[2]
+
+    msg = f"fatal: auth failed for super-secret-token and {b64}"
+    scrubbed = _scrub(msg, creds)
+    assert "super-secret-token" not in scrubbed
+    assert b64 not in scrubbed

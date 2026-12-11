@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import uuid
 from pathlib import Path
 
 logger = logging.getLogger("helm_proxy.packager")
@@ -44,6 +45,7 @@ async def _run(args: list[str], *, cwd: Path | None, timeout: int) -> str:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError as exc:
         proc.kill()
+        await proc.wait()
         raise PackagingError(f"helm command timed out after {timeout}s") from exc
     if proc.returncode != 0:
         raise PackagingError(
@@ -92,61 +94,78 @@ async def build_repository(
 ) -> bytes:
     """Package all charts under ``repo_root`` into ``output_dir`` and index them.
 
-    Returns the raw bytes of the generated ``index.yaml``.
+    Builds into a staging directory first so a failed packaging run never clobbers
+    an existing valid output directory. Returns the raw bytes of ``index.yaml``.
     """
-    if output_dir.exists():
-        shutil.rmtree(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging_dir = output_dir.parent / f".{output_dir.name}.{uuid.uuid4().hex[:8]}"
+    staging_dir.mkdir(parents=True, exist_ok=True)
 
-    chart_dirs = discover_chart_dirs(repo_root)
-    tgz_files = discover_tgz(repo_root)
+    try:
+        chart_dirs = discover_chart_dirs(repo_root)
+        tgz_files = discover_tgz(repo_root)
 
-    if not chart_dirs and not tgz_files:
-        raise PackagingError(
-            "no charts found: repository has no Chart.yaml directories or .tgz files"
+        if not chart_dirs and not tgz_files:
+            raise PackagingError(
+                "no charts found: repository has no Chart.yaml directories or .tgz files"
+            )
+
+        packaged = 0
+        for chart_dir in chart_dirs:
+            # Best-effort dependency build; ignore failure (e.g. no dependencies / offline).
+            try:
+                await _run(
+                    ["helm", "dependency", "build", str(chart_dir)],
+                    cwd=None,
+                    timeout=timeout,
+                )
+            except PackagingError as exc:
+                logger.debug("dependency build skipped for %s: %s", chart_dir, exc)
+            try:
+                await _run(
+                    ["helm", "package", str(chart_dir), "-d", str(staging_dir)],
+                    cwd=None,
+                    timeout=timeout,
+                )
+                packaged += 1
+            except PackagingError as exc:
+                logger.warning("failed to package %s: %s", chart_dir, exc)
+
+        for tgz in tgz_files:
+            dest = staging_dir / tgz.name
+            if not dest.exists():
+                shutil.copy2(tgz, dest)
+
+        if not any(staging_dir.glob("*.tgz")):
+            raise PackagingError("no charts could be packaged from the repository")
+
+        await _run(
+            ["helm", "repo", "index", str(staging_dir), "--url", base_url],
+            cwd=None,
+            timeout=timeout,
         )
+        index_path = staging_dir / "index.yaml"
+        if not index_path.exists():
+            raise PackagingError("helm repo index did not produce index.yaml")
+        index_bytes = index_path.read_bytes()
 
-    packaged = 0
-    for chart_dir in chart_dirs:
-        # Best-effort dependency build; ignore failure (e.g. no dependencies / offline).
-        try:
-            await _run(
-                ["helm", "dependency", "build", str(chart_dir)],
-                cwd=None,
-                timeout=timeout,
-            )
-        except PackagingError as exc:
-            logger.debug("dependency build skipped for %s: %s", chart_dir, exc)
-        try:
-            await _run(
-                ["helm", "package", str(chart_dir), "-d", str(output_dir)],
-                cwd=None,
-                timeout=timeout,
-            )
-            packaged += 1
-        except PackagingError as exc:
-            logger.warning("failed to package %s: %s", chart_dir, exc)
+        # Swap staging_dir into output_dir (removing old dir right before rename).
+        old_dir: Path | None = None
+        if output_dir.exists():
+            old_dir = output_dir.parent / f".{output_dir.name}.old.{uuid.uuid4().hex[:8]}"
+            output_dir.rename(old_dir)
+        staging_dir.rename(output_dir)
+        if old_dir and old_dir.exists():
+            shutil.rmtree(old_dir, ignore_errors=True)
 
-    for tgz in tgz_files:
-        dest = output_dir / tgz.name
-        if not dest.exists():
-            shutil.copy2(tgz, dest)
-
-    if not any(output_dir.glob("*.tgz")):
-        raise PackagingError("no charts could be packaged from the repository")
-
-    await _run(
-        ["helm", "repo", "index", str(output_dir), "--url", base_url],
-        cwd=None,
-        timeout=timeout,
-    )
-    index_path = output_dir / "index.yaml"
-    if not index_path.exists():
-        raise PackagingError("helm repo index did not produce index.yaml")
-    logger.info(
-        "built repository: %d source chart(s), %d prepackaged, base=%s",
-        packaged,
-        len(tgz_files),
-        base_url,
-    )
-    return index_path.read_bytes()
+        logger.info(
+            "built repository: %d source chart(s), %d prepackaged, base=%s",
+            packaged,
+            len(tgz_files),
+            base_url,
+        )
+        return index_bytes
+    except BaseException:
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        raise

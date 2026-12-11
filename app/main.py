@@ -14,12 +14,13 @@ URL with ``HEAD`` before downloading it; a GET-only route answers that probe wit
 
 from __future__ import annotations
 
+import hmac
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 
 from . import __version__
 from .auth import host_allowed, resolve_credentials
@@ -29,6 +30,7 @@ from .git_backend import GitError, RepoSpec, parse_repo_spec
 from .packager import PackagingError
 
 logger = logging.getLogger("helm_proxy")
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def describe_allowlist(allowed_hosts: list[str]) -> str:
@@ -78,8 +80,12 @@ def public_base(request: Request, settings: Settings) -> str:
     """Return the externally-visible base URL (scheme://host), honoring proxies."""
     if settings.external_base_url:
         return settings.external_base_url.rstrip("/")
-    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
-    host = request.headers.get("x-forwarded-host", request.headers.get("host"))
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
+    host = (
+        request.headers.get("x-forwarded-host", request.headers.get("host", ""))
+        .split(",")[0]
+        .strip()
+    )
     if not host:
         host = request.url.netloc
     return f"{proto}://{host}"
@@ -98,16 +104,39 @@ async def health() -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
+@app.get("/api/info", include_in_schema=True)
+async def api_info(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> JSONResponse:
+    """Return non-sensitive instance metadata for the web UI and clients."""
+    return JSONResponse(
+        {
+            "version": __version__,
+            "public_base_url": public_base(request, settings),
+            "default_ref": settings.default_ref,
+            "cache_ttl": settings.cache_ttl,
+            "allowed_hosts": settings.allowed_hosts,
+            "allow_all": "*" in settings.allowed_hosts,
+        }
+    )
+
+
 @app.get("/", include_in_schema=False)
-async def index() -> PlainTextResponse:
-    """Human-readable usage hint."""
+async def index(request: Request, settings: Settings = Depends(get_settings)) -> Response:
+    """Serve the interactive web UI for browsers, or a plain-text usage hint."""
+    accept = request.headers.get("accept", "")
+    index_html = _STATIC_DIR / "index.html"
+    if index_html.is_file() and "text/plain" not in accept:
+        return HTMLResponse(content=index_html.read_text(encoding="utf-8"))
+
+    base = public_base(request, settings)
     return PlainTextResponse(
         "helm-proxy: serve Helm repositories backed by git.\n\n"
         "Add a repo with:\n"
-        "  helm repo add myrepo "
-        "https://<this-host>/git/<git-host>/<org>/<repo>@<ref>\n\n"
+        f"  helm repo add myrepo {base}/git/<git-host>/<org>/<repo>@<ref>\n\n"
         "Example:\n"
-        "  https://<this-host>/git/github.com/org/charts@main\n"
+        f"  {base}/git/github.com/ryzenpay/helm-proxy@main\n"
     )
 
 
@@ -123,7 +152,8 @@ async def get_index(
         raise HTTPException(status_code=403, detail=f"host not allowed: {spec.host}")
 
     creds = resolve_credentials(request, spec.host, spec.path, settings)
-    base_url = f"{public_base(request, settings)}/git/{repo_spec}"
+    clean_spec = repo_spec.strip("/")
+    base_url = f"{public_base(request, settings)}/git/{clean_spec}"
     cache: RepoCache = request.app.state.cache
     try:
         artifacts = await cache.get(spec, creds, base_url)
@@ -132,10 +162,15 @@ async def get_index(
     except PackagingError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    cache_control = (
+        "private, no-store"
+        if creds is not None
+        else f"public, max-age={settings.cache_ttl}"
+    )
     return Response(
         content=artifacts.index_bytes,
         media_type="application/x-yaml",
-        headers={"Cache-Control": f"public, max-age={settings.cache_ttl}"},
+        headers={"Cache-Control": cache_control},
     )
 
 
@@ -155,7 +190,8 @@ async def get_chart(
         raise HTTPException(status_code=403, detail=f"host not allowed: {spec.host}")
 
     creds = resolve_credentials(request, spec.host, spec.path, settings)
-    base_url = f"{public_base(request, settings)}/git/{repo_spec}"
+    clean_spec = repo_spec.strip("/")
+    base_url = f"{public_base(request, settings)}/git/{clean_spec}"
     cache: RepoCache = request.app.state.cache
     try:
         artifacts = await cache.get(spec, creds, base_url)
@@ -164,15 +200,17 @@ async def get_chart(
     except PackagingError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    tgz_path = (artifacts.package_dir / filename).resolve()
+    package_root = artifacts.package_dir.resolve()
+    tgz_path = (package_root / filename).resolve()
     # Ensure the resolved path stays inside the package dir (defense in depth).
-    if not str(tgz_path).startswith(str(artifacts.package_dir.resolve())):
+    if not tgz_path.is_relative_to(package_root):
         raise HTTPException(status_code=404, detail="not found")
     if not tgz_path.is_file():
         raise HTTPException(status_code=404, detail=f"chart not found: {filename}")
 
+    headers = {"Cache-Control": "private, no-store"} if creds is not None else {}
     return FileResponse(
-        tgz_path, media_type="application/gzip", filename=filename
+        tgz_path, media_type="application/gzip", filename=filename, headers=headers
     )
 
 
@@ -185,10 +223,14 @@ async def refresh(
     """Invalidate the cache for a repo so the next request re-fetches git."""
     if settings.refresh_token:
         auth = request.headers.get("authorization", "")
-        if auth != f"Bearer {settings.refresh_token}":
+        expected = f"Bearer {settings.refresh_token}"
+        if not hmac.compare_digest(auth, expected):
             raise HTTPException(status_code=401, detail="invalid refresh token")
 
     spec = _parse_or_400(repo, settings)
+    if not host_allowed(spec.host, spec.path, settings):
+        raise HTTPException(status_code=403, detail=f"host not allowed: {spec.host}")
+
     cache: RepoCache = request.app.state.cache
     invalidated = cache.invalidate(spec)
     return JSONResponse({"invalidated": invalidated, "repo": f"{spec.host}/{spec.path}@{spec.ref}"})

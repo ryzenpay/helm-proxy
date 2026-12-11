@@ -1,0 +1,978 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>helm-proxy — Turn Any Git Repo into a Helm Repository</title>
+  <meta name="description" content="Serve standard Helm HTTP repositories (index.yaml + .tgz) on demand from any Git repository. Use the hosted proxy or self-host with Docker &amp; Kubernetes." />
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-elev: #0e1526;
+      --bg-card: #111a2e;
+      --bg-code: #090f1d;
+      --border: #1e2c4a;
+      --border-strong: #2d4270;
+      --text: #e6edf7;
+      --text-muted: #93a4c3;
+      --text-dim: #667899;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --accent-glow: rgba(56, 189, 248, 0.16);
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --radius: 12px;
+      --radius-sm: 8px;
+      --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--sans);
+      background:
+        radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56, 189, 248, 0.14), transparent 60%),
+        radial-gradient(ellipse 60% 40% at 85% 15%, rgba(129, 140, 248, 0.10), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Header */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(14px);
+      background: rgba(7, 11, 20, 0.78);
+      border-bottom: 1px solid rgba(30, 44, 74, 0.7);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--text);
+      letter-spacing: -0.02em;
+    }
+    .brand:hover { text-decoration: none; }
+    .badge {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 0.9rem;
+    }
+    .nav-links a { color: var(--text-muted); transition: color 0.15s; }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+    .gh-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 14px;
+      border-radius: 8px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      color: var(--text) !important;
+      font-weight: 500;
+      font-size: 0.85rem;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .gh-btn:hover { border-color: var(--accent); background: #16223c; }
+
+    /* Hero */
+    .hero {
+      padding: 72px 0 40px;
+      text-align: center;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      margin-bottom: 24px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 10px var(--green);
+    }
+    .hero h1 {
+      font-size: clamp(2.1rem, 5vw, 3.4rem);
+      font-weight: 800;
+      letter-spacing: -0.035em;
+      line-height: 1.12;
+      max-width: 780px;
+      margin: 0 auto 18px;
+    }
+    .gradient-text {
+      background: linear-gradient(120deg, #38bdf8 0%, #818cf8 55%, #c084fc 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .hero p {
+      font-size: 1.08rem;
+      color: var(--text-muted);
+      max-width: 640px;
+      margin: 0 auto 28px;
+    }
+    .hero-actions {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: var(--radius-sm);
+      font-weight: 600;
+      font-size: 0.92rem;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: all 0.15s;
+      font-family: inherit;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #0284c7, #4f46e5);
+      color: #fff;
+      box-shadow: 0 6px 24px rgba(56, 189, 248, 0.2);
+    }
+    .btn-primary:hover { filter: brightness(1.1); text-decoration: none; }
+    .btn-secondary {
+      background: var(--bg-card);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+    .btn-secondary:hover { border-color: var(--accent); text-decoration: none; }
+    .btn-sm { padding: 6px 12px; font-size: 0.8rem; }
+
+    /* Cards & Sections */
+    section { padding: 36px 0; }
+    .section-title {
+      font-size: 1.55rem;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      margin-bottom: 8px;
+    }
+    .section-sub {
+      color: var(--text-muted);
+      font-size: 0.96rem;
+      margin-bottom: 24px;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.28);
+    }
+
+    /* Generator */
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 180px;
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    .field label {
+      display: block;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .input {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-code);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 0.9rem;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-glow);
+    }
+
+    .advanced-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 20px;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+    }
+    .inline-input {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1;
+      min-width: 240px;
+    }
+    .inline-input .input { padding: 7px 10px; font-size: 0.82rem; }
+
+    .result-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: var(--bg-code);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      margin-bottom: 18px;
+    }
+    .result-url {
+      flex: 1;
+      font-family: var(--mono);
+      font-size: 0.9rem;
+      color: var(--accent);
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+    }
+    .tab {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-muted);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.15s;
+    }
+    .tab:hover { color: var(--text); background: rgba(255, 255, 255, 0.04); }
+    .tab.active {
+      color: var(--accent);
+      background: rgba(56, 189, 248, 0.12);
+      border-color: rgba(56, 189, 248, 0.3);
+    }
+
+    .code-wrap {
+      position: relative;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+    }
+    .code-wrap pre {
+      padding: 16px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.84rem;
+      line-height: 1.55;
+      color: #dbeafe;
+    }
+    .copy-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      padding: 5px 10px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      border-radius: 6px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      color: var(--text-muted);
+      cursor: pointer;
+      font-family: var(--sans);
+      transition: all 0.15s;
+    }
+    .copy-btn:hover { color: var(--text); border-color: var(--accent); }
+    .copy-btn.copied { color: var(--green); border-color: var(--green); }
+
+    /* Live inspector */
+    .inspector-out {
+      margin-top: 16px;
+      padding: 16px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      display: none;
+    }
+    .inspector-out.visible { display: block; }
+    .chart-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .chart-card {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 14px;
+    }
+    .chart-card h4 {
+      font-family: var(--mono);
+      font-size: 0.95rem;
+      color: var(--accent);
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .chart-card p { font-size: 0.82rem; color: var(--text-muted); margin-bottom: 8px; }
+    .chart-card code {
+      display: block;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--green);
+      background: rgba(52, 211, 153, 0.08);
+      padding: 6px 8px;
+      border-radius: 6px;
+      overflow-x: auto;
+    }
+    .alert-err { color: var(--red); font-size: 0.88rem; }
+    .alert-ok { color: var(--green); font-size: 0.88rem; font-weight: 600; }
+
+    /* Two-column compare */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 20px;
+    }
+    .feature-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 14px;
+      font-size: 0.92rem;
+      color: var(--text-muted);
+    }
+    .feature-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .check { color: var(--green); font-weight: 700; flex-shrink: 0; }
+
+    /* Pipeline */
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .step-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+    }
+    .step-num {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      color: var(--accent);
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    .step-card h3 { font-size: 0.98rem; margin-bottom: 6px; }
+    .step-card p { font-size: 0.84rem; color: var(--text-muted); }
+
+    /* Checkbox */
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    footer {
+      margin-top: 48px;
+      padding: 28px 0 40px;
+      border-top: 1px solid var(--border);
+      color: var(--text-dim);
+      font-size: 0.85rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .footer-links { display: flex; gap: 18px; }
+
+    @media (max-width: 780px) {
+      .form-grid, .grid-2, .pipeline { grid-template-columns: 1fr; }
+      .nav-links .hide-sm { display: none; }
+      .result-bar { flex-direction: column; align-items: stretch; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a href="#" class="brand">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <circle cx="12" cy="12" r="5" stroke="#38bdf8" stroke-width="2"/>
+          <path d="M12 2v5M12 17v5M2 12h5M17 12h5M4.93 4.93l3.54 3.54M15.53 15.53l3.54 3.54M19.07 4.93l-3.54 3.54M8.47 15.53l-3.54 3.54" stroke="#818cf8" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <span>helm-proxy</span>
+        <span class="badge" id="version-badge">v0.2.0</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#generator" class="hide-sm">Generator</a>
+        <a href="#hosted-vs-selfhost" class="hide-sm">Hosted vs Self-Host</a>
+        <a href="#how-it-works" class="hide-sm">How It Works</a>
+        <a href="/docs" class="hide-sm">API</a>
+        <a href="https://github.com/ryzenpay/helm-proxy" target="_blank" rel="noopener" class="gh-btn">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.13-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.05 11.05 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+          GitHub
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="status-pill" id="status-pill">
+        <span class="dot"></span>
+        <span id="status-text">Hosted Proxy Online &middot; Ready for Helm, k3s, Flux &amp; Argo CD</span>
+      </div>
+      <h1>Turn any Git repo into a <span class="gradient-text">Helm repository</span>.</h1>
+      <p>
+        Serve standard <code>index.yaml</code> and packaged <code>.tgz</code> charts on demand straight from Git.
+        Point directly at this hosted proxy with zero setup—or self-host in your own cluster in 30 seconds.
+      </p>
+      <div class="hero-actions">
+        <a href="#generator" class="btn btn-primary">Generate Repo URL</a>
+        <a href="#hosted-vs-selfhost" class="btn btn-secondary">Self-Host Guide</a>
+      </div>
+    </section>
+
+    <!-- Interactive URL Generator -->
+    <section id="generator">
+      <h2 class="section-title">Repo URL Generator &amp; Live Inspector</h2>
+      <p class="section-sub">
+        Paste any Git repository URL below to get ready-to-use Helm, k3s, Flux, and Argo CD configs.
+      </p>
+
+      <div class="card">
+        <div class="form-grid">
+          <div class="field">
+            <label for="repo-input">Git Repository URL or host/org/repo</label>
+            <input
+              id="repo-input"
+              class="input"
+              type="text"
+              value="github.com/ryzenpay/helm-proxy"
+              placeholder="https://github.com/org/charts"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <div class="field">
+            <label for="ref-input">Branch / Tag / SHA</label>
+            <input
+              id="ref-input"
+              class="input"
+              type="text"
+              value="main"
+              placeholder="main"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+        </div>
+
+        <div class="advanced-row">
+          <div class="inline-input">
+            <span style="white-space:nowrap;">Proxy Endpoint:</span>
+            <input id="base-input" class="input" type="text" placeholder="https://helm-proxy.example.com" spellcheck="false" />
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" id="use-hosted-btn">Use This Hosted Proxy</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="demo-btn">Load Demo Repo</button>
+          </div>
+        </div>
+
+        <div class="result-bar">
+          <div class="result-url" id="result-url"></div>
+          <button type="button" class="btn btn-secondary btn-sm" id="copy-url-btn">Copy URL</button>
+          <button type="button" class="btn btn-primary btn-sm" id="inspect-btn">Inspect Live Index</button>
+        </div>
+
+        <div class="inspector-out" id="inspector-out"></div>
+
+        <div class="tabs" role="tablist" style="margin-top:20px;">
+          <button type="button" class="tab active" data-tab="helm">Helm CLI</button>
+          <button type="button" class="tab" data-tab="k3s">k3s HelmChart</button>
+          <button type="button" class="tab" data-tab="flux">Flux CD</button>
+          <button type="button" class="tab" data-tab="argocd">Argo CD</button>
+        </div>
+
+        <label class="toggle-row" id="private-toggle-wrap" style="display:none;">
+          <input type="checkbox" id="private-toggle" />
+          Include private repository <code>authSecret</code> (HTTP Basic Auth pass-through)
+        </label>
+
+        <div class="code-wrap">
+          <button type="button" class="copy-btn" data-copy-target="snippet-code">Copy</button>
+          <pre><code id="snippet-code"></code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Hosted vs Self-Host -->
+    <section id="hosted-vs-selfhost">
+      <h2 class="section-title">Use Hosted or Self-Host</h2>
+      <p class="section-sub">
+        Start immediately with this hosted endpoint—no infrastructure required—or deploy your own instance for private networks and custom Git hosts.
+      </p>
+
+      <div class="grid-2">
+        <div class="card">
+          <span class="badge" style="margin-bottom:10px; display:inline-block;">Zero Setup</span>
+          <h3 style="font-size:1.2rem; margin-bottom:8px;">Point at This Hosted Proxy</h3>
+          <p style="font-size:0.9rem; color:var(--text-muted);">
+            Use <code id="hosted-origin-label" style="color:var(--accent);"></code> directly as your Helm repository base URL.
+          </p>
+          <ul class="feature-list">
+            <li><span class="check">&#10003;</span> <span>No server, database, or CI chart-release workflow to maintain.</span></li>
+            <li><span class="check">&#10003;</span> <span>Auto-discovers source <code>Chart.yaml</code> dirs and committed <code>*.tgz</code> files.</span></li>
+            <li><span class="check">&#10003;</span> <span>Private repos supported via client Basic Auth pass-through—credentials are never stored or logged, and caches are isolated per credential scope.</span></li>
+            <li><span class="check">&#10003;</span> <span id="allowed-hosts-summary">Allowed hosts: loading&hellip;</span></li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <span class="badge" style="margin-bottom:10px; display:inline-block; color:#c084fc; background:rgba(192,132,252,0.12); border-color:rgba(192,132,252,0.28);">Full Control</span>
+          <h3 style="font-size:1.2rem; margin-bottom:8px;">Self-Host in Your Cluster or Server</h3>
+          <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:14px;">
+            Ideal for internal Gitea/Forgejo/GitLab servers, air-gapped clusters, or pre-configured org credentials.
+          </p>
+
+          <div class="tabs" role="tablist">
+            <button type="button" class="tab active" data-deploy="helm">Helm (OCI)</button>
+            <button type="button" class="tab" data-deploy="docker">Docker</button>
+            <button type="button" class="tab" data-deploy="compose">Compose</button>
+          </div>
+          <div class="code-wrap">
+            <button type="button" class="copy-btn" data-copy-target="deploy-code">Copy</button>
+            <pre><code id="deploy-code"></code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- How it works -->
+    <section id="how-it-works">
+      <h2 class="section-title">How It Works</h2>
+      <p class="section-sub">Stateless by design, hardened for Kubernetes, and compatible with every Helm v3 client.</p>
+      <div class="pipeline">
+        <div class="step-card">
+          <div class="step-num">01 / REQUEST</div>
+          <h3>Dynamic URL Mapping</h3>
+          <p>Encode <code>host/org/repo@ref</code> right in the path. No per-repo registration or config reloads needed.</p>
+        </div>
+        <div class="step-card">
+          <div class="step-num">02 / CLONE</div>
+          <h3>Shallow &amp; Authenticated</h3>
+          <p>Fetches via HTTPS with <code>--depth 1</code>. Credentials pass via <code>GIT_CONFIG_*</code> env vars—never in URLs or process args.</p>
+        </div>
+        <div class="step-card">
+          <div class="step-num">03 / PACKAGE</div>
+          <h3>Auto-Discover Charts</h3>
+          <p>Packages top-level <code>Chart.yaml</code> directories (skipping nested subcharts) alongside any committed <code>*.tgz</code>.</p>
+        </div>
+        <div class="step-card">
+          <div class="step-num">04 / SERVE</div>
+          <h3>TTL-Cached &amp; Scoped</h3>
+          <p>Synthesizes <code>index.yaml</code> with proxy download URLs, cached per credential scope with atomic directory swaps.</p>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <div>helm-proxy &middot; Apache-2.0 License</div>
+      <div class="footer-links">
+        <a href="https://github.com/ryzenpay/helm-proxy" target="_blank" rel="noopener">GitHub</a>
+        <a href="/docs">OpenAPI Docs</a>
+        <a href="/api/info">Instance Info</a>
+        <a href="/health">Health</a>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      const repoInput = document.getElementById("repo-input");
+      const refInput = document.getElementById("ref-input");
+      const baseInput = document.getElementById("base-input");
+      const resultUrlEl = document.getElementById("result-url");
+      const snippetCodeEl = document.getElementById("snippet-code");
+      const deployCodeEl = document.getElementById("deploy-code");
+      const privateToggleWrap = document.getElementById("private-toggle-wrap");
+      const privateToggle = document.getElementById("private-toggle");
+      const inspectorOut = document.getElementById("inspector-out");
+
+      let activeTab = "helm";
+      let activeDeploy = "helm";
+      let serverOrigin = window.location.origin;
+
+      baseInput.value = serverOrigin;
+      document.getElementById("hosted-origin-label").textContent = serverOrigin;
+
+      function parseUserRepo(rawRepo, rawRef) {
+        let s = (rawRepo || "").trim();
+        let ref = (rawRef || "").trim();
+
+        // Strip protocol
+        s = s.replace(/^https?:\/\//i, "").replace(/^ssh:\/\//i, "");
+        // Strip git@host:org/repo -> host/org/repo
+        s = s.replace(/^git@([^:]+):/i, "$1/");
+        // Handle GitHub/GitLab /tree/<ref> paste
+        const treeMatch = s.match(/^([^/]+\/[^/]+\/[^/]+)\/(?:-\/)?tree\/(.+)$/);
+        if (treeMatch) {
+          s = treeMatch[1];
+          if (!ref || ref === "main") {
+            ref = treeMatch[2].replace(/\/+$/, "");
+          }
+        }
+        // Handle inline @ref
+        if (s.includes("@")) {
+          const idx = s.lastIndexOf("@");
+          const inlineRef = s.slice(idx + 1).replace(/^\/+|\/+$/g, "");
+          s = s.slice(0, idx);
+          if (inlineRef && !ref) ref = inlineRef;
+        }
+        s = s.replace(/\/+$/, "").replace(/\.git$/i, "");
+        if (!ref) ref = "main";
+        return { spec: s || "github.com/ryzenpay/helm-proxy", ref };
+      }
+
+      function repoNameSlug(spec) {
+        const parts = spec.split("/").filter(Boolean);
+        return (parts[parts.length - 1] || "myrepo").toLowerCase().replace(/[^a-z0-9-]/g, "-");
+      }
+
+      function currentRepoUrl() {
+        const base = (baseInput.value || serverOrigin).trim().replace(/\/+$/, "");
+        const { spec, ref } = parseUserRepo(repoInput.value, refInput.value);
+        return { base, spec, ref, fullUrl: `${base}/git/${spec}@${ref}` };
+      }
+
+      function renderSnippet() {
+        const { spec, ref, fullUrl } = currentRepoUrl();
+        const slug = repoNameSlug(spec);
+        resultUrlEl.textContent = fullUrl;
+        privateToggleWrap.style.display = activeTab === "k3s" ? "flex" : "none";
+
+        if (activeTab === "helm") {
+          snippetCodeEl.textContent =
+`# Add the git-backed Helm repository
+helm repo add ${slug} ${fullUrl}
+helm repo update
+
+# Search available charts
+helm search repo ${slug}
+
+# For a private repo, pass Basic Auth credentials:
+# helm repo add ${slug} ${fullUrl} --username <user> --password <token>`;
+        } else if (activeTab === "k3s") {
+          const authBlock = privateToggle.checked
+            ? `  authSecret:\n    name: git-basic-auth\n`
+            : "";
+          const secretBlock = privateToggle.checked
+            ? `\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: git-basic-auth\n  namespace: kube-system\ntype: kubernetes.io/basic-auth\nstringData:\n  username: helm-proxy\n  password: <your-git-token>\n`
+            : "";
+          snippetCodeEl.textContent =
+`apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: ${slug}
+  namespace: kube-system
+spec:
+  targetNamespace: default
+  repo: ${fullUrl}
+  chart: <chart-name>
+${authBlock}  # version: 0.1.0  # omit to install the latest version${secretBlock}`;
+        } else if (activeTab === "flux") {
+          snippetCodeEl.textContent =
+`apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: ${slug}
+  namespace: flux-system
+spec:
+  interval: 5m
+  url: ${fullUrl}`;
+        } else if (activeTab === "argocd") {
+          snippetCodeEl.textContent =
+`apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ${slug}
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: ${fullUrl}
+    chart: <chart-name>
+    targetRevision: "*"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default`;
+        }
+      }
+
+      const deploySnippets = {
+        helm:
+`helm install helm-proxy oci://ghcr.io/ryzenpay/charts/helm-proxy \\
+  --namespace helm-proxy --create-namespace \\
+  --set config.allowedHosts='{github.com,gitlab.com}' \\
+  --set ingress.enabled=true \\
+  --set ingress.hosts[0].host=helm-proxy.example.com`,
+        docker:
+`docker run -d --name helm-proxy \\
+  -p 7713:7713 \\
+  -e ALLOWED_HOSTS="github.com,gitlab.com" \\
+  -e CACHE_TTL=300 \\
+  ghcr.io/ryzenpay/helm-proxy:latest`,
+        compose:
+`git clone https://github.com/ryzenpay/helm-proxy.git
+cd helm-proxy
+docker compose up -d`
+      };
+
+      function renderDeploy() {
+        deployCodeEl.textContent = deploySnippets[activeDeploy];
+      }
+
+      // Lightweight parser for Helm index.yaml entries
+      function parseHelmIndexYaml(yamlText) {
+        const lines = yamlText.split(/\r?\n/);
+        const charts = [];
+        let inEntries = false;
+        let currentChart = null;
+        let currentEntry = null;
+
+        for (const line of lines) {
+          if (/^entries:\s*$/.test(line)) {
+            inEntries = true;
+            continue;
+          }
+          if (inEntries && /^\S/.test(line)) {
+            inEntries = false;
+            continue;
+          }
+          if (!inEntries) continue;
+
+          const chartMatch = line.match(/^  ([A-Za-z0-9._-]+):\s*$/);
+          if (chartMatch) {
+            currentChart = chartMatch[1];
+            currentEntry = null;
+            continue;
+          }
+          if (currentChart && /^  -\s/.test(line)) {
+            currentEntry = { name: currentChart, version: "", appVersion: "", description: "" };
+            charts.push(currentEntry);
+          }
+          if (currentEntry) {
+            const kv = line.match(/^\s+(?:-\s+)?(version|appVersion|description):\s*(.+)$/);
+            if (kv) {
+              currentEntry[kv[1]] = kv[2].trim().replace(/^['"]|['"]$/g, "");
+            }
+          }
+        }
+        return charts;
+      }
+
+      async function inspectLiveIndex() {
+        const { spec, ref, fullUrl } = currentRepoUrl();
+        const slug = repoNameSlug(spec);
+        inspectorOut.classList.add("visible");
+        inspectorOut.innerHTML = `<div style="color:var(--text-muted);font-size:0.88rem;">Fetching <code>${escapeHtml(fullUrl)}/index.yaml</code>&hellip; (first clone may take a few seconds)</div>`;
+
+        try {
+          const resp = await fetch(`${fullUrl}/index.yaml`, {
+            headers: { Accept: "application/x-yaml, text/plain" }
+          });
+          const body = await resp.text();
+          if (!resp.ok) {
+            let detail = body;
+            try { detail = JSON.parse(body).detail || body; } catch (_) {}
+            inspectorOut.innerHTML = `<div class="alert-err">HTTP ${resp.status}: ${escapeHtml(detail)}</div>`;
+            return;
+          }
+          const charts = parseHelmIndexYaml(body);
+          if (!charts.length) {
+            inspectorOut.innerHTML = `<div class="alert-ok">Fetched index.yaml (${body.length} bytes), no chart entries parsed.</div>`;
+            return;
+          }
+          const cardsHtml = charts.map((c) => `
+            <div class="chart-card">
+              <h4>
+                <span>${escapeHtml(c.name)}</span>
+                <span class="badge">v${escapeHtml(c.version || "?")}</span>
+              </h4>
+              <p>${escapeHtml(c.description || "Helm chart discovered from repository.")}</p>
+              <code>helm install ${escapeHtml(c.name)} ${escapeHtml(slug)}/${escapeHtml(c.name)} --version ${escapeHtml(c.version || "latest")}</code>
+            </div>
+          `).join("");
+          inspectorOut.innerHTML = `
+            <div class="alert-ok">&#10003; Discovered ${charts.length} chart release${charts.length === 1 ? "" : "s"} from ${escapeHtml(spec)}@${escapeHtml(ref)}</div>
+            <div class="chart-list">${cardsHtml}</div>
+          `;
+        } catch (err) {
+          inspectorOut.innerHTML = `<div class="alert-err">Could not fetch index: ${escapeHtml(err.message)}. (If pointing at a different origin, CORS may block browser inspection—Helm CLI will still work.)</div>`;
+        }
+      }
+
+      function escapeHtml(str) {
+        return String(str).replace(/[&<>"']/g, (ch) => ({
+          "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+        }[ch]));
+      }
+
+      async function copyText(text, btn) {
+        try {
+          await navigator.clipboard.writeText(text);
+          const orig = btn.textContent;
+          btn.textContent = "Copied!";
+          btn.classList.add("copied");
+          setTimeout(() => { btn.textContent = orig; btn.classList.remove("copied"); }, 1400);
+        } catch (_) {}
+      }
+
+      // Wire events
+      [repoInput, refInput, baseInput].forEach((el) => el.addEventListener("input", renderSnippet));
+      privateToggle.addEventListener("change", renderSnippet);
+
+      document.querySelectorAll("[data-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("[data-tab]").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          activeTab = btn.dataset.tab;
+          renderSnippet();
+        });
+      });
+
+      document.querySelectorAll("[data-deploy]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("[data-deploy]").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          activeDeploy = btn.dataset.deploy;
+          renderDeploy();
+        });
+      });
+
+      document.getElementById("copy-url-btn").addEventListener("click", (e) => {
+        copyText(resultUrlEl.textContent, e.currentTarget);
+      });
+      document.getElementById("inspect-btn").addEventListener("click", inspectLiveIndex);
+      document.getElementById("use-hosted-btn").addEventListener("click", () => {
+        baseInput.value = serverOrigin;
+        renderSnippet();
+      });
+      document.getElementById("demo-btn").addEventListener("click", () => {
+        repoInput.value = "github.com/ryzenpay/helm-proxy";
+        refInput.value = "main";
+        renderSnippet();
+      });
+
+      document.querySelectorAll("[data-copy-target]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const target = document.getElementById(btn.dataset.copyTarget);
+          if (target) copyText(target.textContent, btn);
+        });
+      });
+
+      // Load live metadata from /api/info
+      fetch("/api/info")
+        .then((r) => r.ok ? r.json() : null)
+        .then((info) => {
+          if (!info) return;
+          if (info.version) {
+            document.getElementById("version-badge").textContent = "v" + info.version;
+          }
+          if (info.public_base_url) {
+            serverOrigin = info.public_base_url.replace(/\/+$/, "");
+            baseInput.value = serverOrigin;
+            document.getElementById("hosted-origin-label").textContent = serverOrigin;
+            renderSnippet();
+          }
+          const hostsLabel = info.allow_all
+            ? "Any Git host (*)"
+            : (info.allowed_hosts && info.allowed_hosts.length
+                ? info.allowed_hosts.join(", ")
+                : "None configured (deny-all)");
+          document.getElementById("allowed-hosts-summary").innerHTML =
+            `Allowed hosts on this instance: <code>${escapeHtml(hostsLabel)}</code> (TTL: ${info.cache_ttl}s).`;
+          document.getElementById("status-text").textContent =
+            `Hosted Proxy Online · ${hostsLabel} · ${info.cache_ttl}s cache TTL`;
+        })
+        .catch(() => {});
+
+      renderSnippet();
+      renderDeploy();
+    })();
+  </script>
+</body>
+</html>

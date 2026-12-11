@@ -1,139 +1,203 @@
+<div align="center">
+
 # helm-proxy
 
-Serve standard **Helm HTTP repositories** (`index.yaml` + `.tgz`) on demand from
-**git repositories** containing charts. Built for the k3s/cattle
-[`HelmChart`](https://docs.k3s.io/add-ons/helm) controller, but works with any Helm
-client.
+**Turn any Git repository into a standard Helm HTTP repository on demand.**
 
-Point `spec.repo` at helm-proxy with the git repo encoded in the URL; helm-proxy
-clones the repo, discovers charts, packages them, and serves the synthesized index.
+[![CI](https://github.com/ryzenpay/helm-proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/ryzenpay/helm-proxy/actions/workflows/ci.yml)
+[![Docker](https://github.com/ryzenpay/helm-proxy/actions/workflows/docker-build.yml/badge.svg)](https://github.com/ryzenpay/helm-proxy/pkgs/container/helm-proxy)
+[![Helm Chart](https://github.com/ryzenpay/helm-proxy/actions/workflows/helm-build.yml/badge.svg)](https://github.com/ryzenpay/helm-proxy/pkgs/container/charts%2Fhelm-proxy)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](pyproject.toml)
 
+Serve `index.yaml` + `.tgz` charts directly from Git branches, tags, or commits—no ChartMuseum, no GitHub Pages, no chart-publishing CI required. Built for k3s/Rancher [`HelmChart`](https://docs.k3s.io/add-ons/helm), Flux, Argo CD, and standard `helm` CLI.
+
+</div>
+
+---
+
+## Why `helm-proxy`?
+
+Most Kubernetes tools (`helm repo add`, k3s `HelmChart`, Flux `HelmRepository`) expect a classic HTTP Helm repository (`index.yaml` + `.tgz` archives), while most teams keep their charts as source directories in Git.
+
+`helm-proxy` bridges that gap dynamically—just encode the Git repo and ref in the URL:
+
+```text
+https://<proxy-host>/git/github.com/org/charts@main
 ```
-spec.repo: https://helm-proxy.example.com/git/github.com/org/charts@main
-```
 
-## How it works
+- **Zero registration** — any allowed Git host/org/repo works immediately via URL path.
+- **Built-in Web UI & URL Generator** — visit `/` on any instance to generate copy-paste Helm, k3s, Flux, and Argo CD configs and inspect a repo's live `index.yaml` right in the browser.
+- **Auto-detects chart layouts** — packages top-level `Chart.yaml` directories (skipping nested vendored subcharts) *and* indexes committed `*.tgz` archives.
+- **Private repo support** — forwards client HTTP Basic Auth (e.g. k3s `authSecret`) or falls back to proxy-configured per-host credentials.
+- **Hardened by default** — fail-closed `ALLOWED_HOSTS`, credential-scoped cache isolation, `GIT_CONFIG_*` env-based auth (never in `argv`, URLs, or logs), atomic package swaps, and non-root container execution (`UID 1001`).
 
-```
-Helm / HelmChart controller
+---
+
+## Architecture
+
+```text
+Helm / k3s HelmChart / Flux / Argo CD
         │  GET /git/<host>/<org>/<repo>@<ref>/index.yaml
         ▼
-   helm-proxy ──► git clone (shallow, TTL-cached)
-        │         helm package  (Chart.yaml dirs)
-        │         + committed *.tgz
-        │         helm repo index --url <proxy base>
+   helm-proxy ──► git clone --depth 1 (TTL-cached, credential-scoped)
+        │         helm package (top-level Chart.yaml dirs)
+        │         + committed *.tgz files
+        │         helm repo index --url <proxy-base>
         ▼
-   index.yaml + <chart>-<version>.tgz  ──► Helm
+   index.yaml + <chart>-<version>.tgz  ──► Helm client
 ```
 
-- **Dynamic URL mapping** — no per-repo registration. The git host/org/repo and ref
-  live in the request path: `/git/<host>/<org>/<repo>[@ref]/...`. `@ref` defaults to
-  `DEFAULT_REF` (`main`).
-- **Auto-detects layout** — packages `Chart.yaml` source directories *and* indexes any
-  committed `*.tgz`. A chart nested *inside another chart* (an ancestor directory also
-  has a `Chart.yaml`) is skipped, so vendored subcharts are not republished as top-level
-  charts. The rule is ancestry, not directory name — the conventional
-  `charts/<name>/Chart.yaml` at a repo root **is** published.
-- **Versioning** — chart versions come from each chart's `Chart.yaml` on the requested
-  ref.
-- **Auth (pass-through *or* configured)** — client basic-auth (e.g. from a HelmChart
-  `authSecret`) is forwarded to git; otherwise per-host credentials configured on the
-  proxy are used; otherwise the clone is anonymous. Credentials are sent to git via an
-  `Authorization` header — never embedded in URLs or logged.
-- **Caching** — clones + packaged charts are cached for `CACHE_TTL` seconds
-  (default 300). `POST /refresh?repo=...` forces a re-fetch.
+---
 
-## Endpoints
+## Quick Start: Use Hosted or Self-Host
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/health` | Liveness/readiness (suppressed from access logs) |
-| GET | `/` | Usage hint |
-| GET, HEAD | `/git/{host}/{org}/{repo}@{ref}/index.yaml` | Repository index |
-| GET, HEAD | `/git/{host}/{org}/{repo}@{ref}/{chart}-{version}.tgz` | Packaged chart |
-| POST | `/refresh?repo={host}/{org}/{repo}@{ref}` | Invalidate cache |
+### Option 1 — Point at a Hosted Instance (Zero Setup)
 
-## Configuration
-
-All via environment variables:
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `PORT` | `7713` | TCP port the server binds to |
-| `CACHE_TTL` | `300` | Seconds before git is re-fetched |
-| `CACHE_DIR` | `/var/cache/helm-proxy` | Clone + package storage |
-| `DEFAULT_REF` | `main` | Ref used when `@ref` is omitted |
-| `CLONE_DEPTH` | `1` | `git clone --depth` (0 = full) |
-| `GIT_TIMEOUT` | `120` | Per-command timeout (seconds) |
-| `EXTERNAL_BASE_URL` | *(empty)* | Public base URL; empty = derive from request (`X-Forwarded-*` honored) |
-| `ALLOWED_HOSTS` | *(empty)* | Comma-separated allowlist of `host` / `host/org`. **Empty = deny all**; use `*` to allow ANY host |
-| `GIT_CREDENTIALS` | `{}` | JSON: `{"host/org": {"username": "...", "password"\|"token": "..."}}` |
-| `REFRESH_TOKEN` | *(empty)* | If set, `POST /refresh` requires `Authorization: Bearer <token>` |
-| `LOG_LEVEL` | `info` | Log level |
-
-> **Security:** In dynamic mode the proxy clones whatever git URL is requested, so it
-> is restricted by `ALLOWED_HOSTS`. An empty allowlist denies everything;
-> set specific `host` / `host/org` entries, or `*` to allow any host (not recommended).
-
-## Run locally
+If you have a hosted `helm-proxy` instance (for example, deployed on your domain), open it in a browser to use the **interactive Repo URL Generator & Live Index Inspector**, or point Helm straight at it:
 
 ```bash
-pip install -r requirements.txt          # needs git + helm on PATH
-python -m app                            # serves on :7713
-
-helm repo add demo http://localhost:7713/git/github.com/org/charts@main
+helm repo add demo https://<hosted-helm-proxy>/git/github.com/ryzenpay/helm-proxy@main
 helm repo update
 helm search repo demo
 ```
 
-## Docker
+For private Git repositories, pass your Git username and Personal Access Token via standard HTTP Basic Auth—credentials are forwarded directly to Git, never stored or logged, and cached artifacts are isolated per credential scope:
 
 ```bash
-docker compose up --build
-# the image bundles git + the helm CLI
+helm repo add private https://<hosted-helm-proxy>/git/github.com/myorg/charts@main \
+  --username x-access-token \
+  --password "$GITHUB_TOKEN"
 ```
 
-### Published image
+### Option 2 — Self-Host
 
-A multi-arch image is built and pushed to GHCR on every push to `main` and on
-published releases:
+Self-host in your own cluster or server when you need internal Git hosts (Gitea, Forgejo, self-managed GitLab), air-gapped networks, or pre-configured org credentials. Every self-hosted instance also serves the web UI at `/`.
 
-```bash
-docker pull ghcr.io/ryzenpay/helm-proxy:latest
-```
-
-### Published chart
-
-The Helm chart is published to GHCR as an OCI artifact on each release, under a
-`charts/` path so it does not collide with the container image repo:
+#### Kubernetes (Helm OCI Chart)
 
 ```bash
-helm pull oci://ghcr.io/ryzenpay/charts/helm-proxy --version 0.1.2
-```
-
-## Kubernetes (Helm chart)
-
-```bash
-helm install helm-proxy ./charts/helm-proxy \
+helm install helm-proxy oci://ghcr.io/ryzenpay/charts/helm-proxy \
+  --version 0.1.3 \
+  --namespace helm-proxy --create-namespace \
   --set config.allowedHosts='{github.com,gitlab.com}' \
   --set config.externalBaseUrl=https://helm-proxy.example.com \
   --set ingress.enabled=true \
   --set ingress.hosts[0].host=helm-proxy.example.com
 ```
 
-Key `values.yaml` knobs: `image.*`, `config.*` (TTL, allowlist, base URL),
-`gitCredentials` (rendered into a Secret), `ingress.*`, `persistence.*`, `resources`.
+#### Docker
 
-## Use from k3s HelmChart
+```bash
+docker run -d --name helm-proxy \
+  -p 7713:7713 \
+  -e ALLOWED_HOSTS="github.com,gitlab.com" \
+  -e CACHE_TTL=300 \
+  ghcr.io/ryzenpay/helm-proxy:latest
+```
 
-See [`examples/helmchart-k3s.yaml`](examples/helmchart-k3s.yaml) — it shows a private
-git repo via an `authSecret` (`kubernetes.io/basic-auth`) passed through to git.
+#### Docker Compose
 
-## Tests
+```bash
+git clone https://github.com/ryzenpay/helm-proxy.git
+cd helm-proxy
+docker compose up -d
+```
+
+#### Local Python (requires `git` and `helm` on `PATH`)
+
+```bash
+pip install -r requirements.txt
+ALLOWED_HOSTS="github.com,gitlab.com" python -m app
+# Web UI & proxy available at http://localhost:7713
+```
+
+---
+
+## Client Examples
+
+### k3s / Rancher `HelmChart`
+
+See [`examples/helmchart.yaml`](examples/helmchart.yaml) for a complete manifest (including private repo `authSecret` setup):
+
+```yaml
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: helm-proxy-test
+spec:
+  targetNamespace: helm-proxy
+  repo: http://helm-proxy.helm-proxy.svc.cluster.local/git/github.com/ryzenpay/helm-proxy@main
+  chart: test
+```
+
+### Flux CD `HelmRepository`
+
+```yaml
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: my-charts
+  namespace: flux-system
+spec:
+  interval: 5m
+  url: https://helm-proxy.example.com/git/github.com/org/charts@main
+```
+
+---
+
+## Endpoints
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/` | Interactive web UI & URL generator (`Accept: text/plain` returns CLI hint) |
+| `GET` | `/api/info` | Non-sensitive instance metadata (version, TTL, allowed hosts) |
+| `GET` | `/health` | Liveness/readiness probe (suppressed from access logs) |
+| `GET, HEAD` | `/git/{host}/{org}/{repo}@{ref}/index.yaml` | Synthesized Helm repository index |
+| `GET, HEAD` | `/git/{host}/{org}/{repo}@{ref}/{chart}-{version}.tgz` | Packaged Helm chart archive |
+| `POST` | `/refresh?repo={host}/{org}/{repo}@{ref}` | Invalidate cache for a repo |
+
+---
+
+## Configuration
+
+All settings are configured via **unprefixed** environment variables:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `PORT` | `7713` | TCP port the server binds to |
+| `CACHE_TTL` | `300` | Seconds before Git is re-fetched |
+| `CACHE_DIR` | `/var/cache/helm-proxy` | Clone and package storage directory |
+| `DEFAULT_REF` | `main` | Git ref used when `@ref` is omitted |
+| `CLONE_DEPTH` | `1` | `git clone --depth` (`0` = full clone) |
+| `GIT_TIMEOUT` | `120` | Timeout (seconds) for individual `git`/`helm` commands |
+| `EXTERNAL_BASE_URL` | *(empty)* | Public base URL; empty derives from request (`X-Forwarded-*` honored) |
+| `ALLOWED_HOSTS` | *(empty)* | Comma-separated allowlist of `host` or `host/org`. **Empty = deny all**; `*` allows any host |
+| `GIT_CREDENTIALS` | `{}` | JSON map: `{"host/org": {"username": "...", "password"\|"token": "..."}}` |
+| `REFRESH_TOKEN` | *(empty)* | If set, `POST /refresh` requires `Authorization: Bearer <token>` |
+| `LOG_LEVEL` | `info` | Uvicorn and application log level |
+
+---
+
+## Security Model
+
+- **Fail-closed SSRF protection** — an empty `ALLOWED_HOSTS` denies all `/git` requests (`403`). Scope entries to specific hosts (`github.com`) or orgs (`github.com/myorg`).
+- **Strict input validation** — hosts, paths, and Git refs are validated against argument injection (`--...`), path traversal (`..`), and userinfo/query injection.
+- **Credential isolation** — cached clones and packaged charts are keyed by `(repo, ref, credentials_fingerprint)` so authenticated private repos can never be served from cache to unauthenticated callers. Authenticated responses include `Cache-Control: private, no-store`.
+- **No secret leakage** — Git credentials are passed via `GIT_CONFIG_*` environment variables (never in clone URLs or process `argv`) and scrubbed from error output.
+- **Constant-time refresh auth** — `REFRESH_TOKEN` verification uses `hmac.compare_digest`.
+
+---
+
+## Development & Tests
 
 ```bash
 pip install -e '.[test]'
-pytest
+pytest -v
 ```
 
-Chart-packaging tests are skipped automatically if the `helm` CLI is not installed.
+Chart packaging tests automatically run when the `helm` CLI is available on `PATH` and skip otherwise.
+
+## License
+
+[Apache-2.0](LICENSE)

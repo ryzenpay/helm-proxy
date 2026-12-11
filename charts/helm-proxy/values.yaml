@@ -1,7 +1,7 @@
 replicaCount: 1
 
 image:
-  repository: git.ryzen.me/ryzen/helm-proxy
+  repository: ghcr.io/ryzenpay/helm-proxy
   tag: latest
   pullPolicy: IfNotPresent
 
@@ -14,11 +14,13 @@ config:
   cacheTtl: 300
   cacheDir: /var/cache/helm-proxy
   defaultRef: main
+  cloneDepth: 1
+  gitTimeout: 120
   # Public URL of the proxy. Leave empty to derive from the incoming request
   # (honoring X-Forwarded-* from the ingress).
   externalBaseUrl: ""
   logLevel: info
-  # Allowlist of git hosts / host-org prefixes. put * to allow all
+  # Allowlist of git hosts / host-org prefixes. Use ["*"] to allow all hosts.
   allowedHosts:
     - github.com
     - gitlab.com
