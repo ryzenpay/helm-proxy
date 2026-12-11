@@ -12,6 +12,8 @@
 
 Serve `index.yaml` + `.tgz` charts directly from Git branches, tags, or commits—no ChartMuseum, no GitHub Pages, no chart-publishing CI required. Built for k3s/Rancher [`HelmChart`](https://docs.k3s.io/add-ons/helm), Flux, Argo CD, and standard `helm` CLI.
 
+**[Use the Public Hosted Instance → `https://helm-proxy.ryzen.me`](https://helm-proxy.ryzen.me)** · [Self-Host Guide](#option-2--self-host)
+
 </div>
 
 ---
@@ -23,7 +25,7 @@ Most Kubernetes tools (`helm repo add`, k3s `HelmChart`, Flux `HelmRepository`) 
 `helm-proxy` bridges that gap dynamically—just encode the Git repo and ref in the URL:
 
 ```text
-https://<proxy-host>/git/github.com/org/charts@main
+https://helm-proxy.ryzen.me/git/github.com/org/charts@main
 ```
 
 - **Zero registration** — any allowed Git host/org/repo works immediately via URL path.
@@ -52,12 +54,12 @@ Helm / k3s HelmChart / Flux / Argo CD
 
 ## Quick Start: Use Hosted or Self-Host
 
-### Option 1 — Point at a Hosted Instance (Zero Setup)
+### Option 1 — Use the Public Hosted Instance (Zero Setup)
 
-If you have a hosted `helm-proxy` instance (for example, deployed on your domain), open it in a browser to use the **interactive Repo URL Generator & Live Index Inspector**, or point Helm straight at it:
+Don't want to self-host? You can point directly at the public instance at **[`https://helm-proxy.ryzen.me`](https://helm-proxy.ryzen.me)**—open it in a browser to use the **interactive Repo URL Generator & Live Index Inspector**, or point Helm straight at it:
 
 ```bash
-helm repo add demo https://<hosted-helm-proxy>/git/github.com/ryzenpay/helm-proxy@main
+helm repo add demo https://helm-proxy.ryzen.me/git/github.com/ryzenpay/helm-proxy@main
 helm repo update
 helm search repo demo
 ```
@@ -65,10 +67,12 @@ helm search repo demo
 For private Git repositories, pass your Git username and Personal Access Token via standard HTTP Basic Auth—credentials are forwarded directly to Git, never stored or logged, and cached artifacts are isolated per credential scope:
 
 ```bash
-helm repo add private https://<hosted-helm-proxy>/git/github.com/myorg/charts@main \
+helm repo add private https://helm-proxy.ryzen.me/git/github.com/myorg/charts@main \
   --username x-access-token \
   --password "$GITHUB_TOKEN"
 ```
+
+> **Tip:** Prefer full control, internal Git hosts, or air-gapped clusters? Self-host your own instance below—it includes the exact same web UI at `/`.
 
 ### Option 2 — Self-Host
 
